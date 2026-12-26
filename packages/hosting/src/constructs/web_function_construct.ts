@@ -447,10 +447,8 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
    * Grant one CloudFront distribution `lambda:InvokeWebFunctionEndpoint` on the
    * endpoint, via the Web Function's resource-based policy. Call once — the
    * function has a single policy document and this resource owns it.
-   *
-   * @returns the policy resource. CloudFront can call the endpoint once it exists.
    */
-  allowCloudFrontInvoke(distributionId: string): CustomResource {
+  allowCloudFrontInvoke(distributionId: string): void {
     if (this.policyResource) {
       throw new HostingError('WebFunctionPolicyAlreadySetError', {
         message: 'allowCloudFrontInvoke() was already called for this Web Function.',
@@ -507,7 +505,6 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
     });
     // The policy names the endpoint ARN; put it once the endpoint exists.
     this.policyResource.node.addDependency(this.cfnEndpoint);
-    return this.policyResource;
   }
 }
 

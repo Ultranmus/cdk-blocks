@@ -1670,7 +1670,8 @@ export class CdnConstruct extends Construct {
     // origin requests with the function's OAC. The cutover waits for the grant:
     // before it, the endpoint answers the router's requests with 403.
     if (ssrWebFunction) {
-      kvKeys.resource.node.addDependency(ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId));
+      ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId);
+      kvKeys.resource.node.addDependency(ssrWebFunction.node.findChild('ResourcePolicy'));
     }
 
     // ---- Distribution URL ----
