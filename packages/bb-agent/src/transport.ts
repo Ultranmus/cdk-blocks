@@ -170,7 +170,7 @@ class ChunkQueue implements AsyncIterable<AgentStreamChunk> {
 	}
 }
 
-/** Chunk types that end a turn — after any of these no more chunks arrive on the channel. */
+/** Chunk types that end a turn — what still arrives of the turn after any of these is ignored. */
 const TERMINAL_TYPES: ReadonlySet<AgentStreamChunk['type']> = new Set(['done', 'error', 'interrupt']);
 
 /** @internal Whether a chunk ends its turn. */

@@ -635,6 +635,45 @@ for (const surface of surfaces) {
 			h.chat.destroy();
 		});
 
+		/** Both kinds of app, and a turn that failed with and without text shown. */
+		const endedTurns = [true, false].flatMap((returnsId) => ['', 'part '].map((text) => ({ returnsId, text })));
+		const [first, second] = [by('first'), by('second')];
+		/** A chat whose turn `first` ended on an error, after it showed `text`. */
+		async function failed({ returnsId, text }: (typeof endedTurns)[number]) {
+			const h = await sending();
+			await h.accept(returnsId ? { dispatchId: 'first' } : undefined);
+			await h.push(...(text ? [first.delta(text)] : []), first.error('cancelled'));
+			const messages = ['user: Q', ...(text ? [`assistant: ${text}`] : [])];
+			assert.deepEqual(shown(h.chat), messages);
+			return { ...h, messages };
+		}
+
+		test('text of a turn that arrives after its error chunk, with no turn running, changes no message', async () => {
+			for (const ended of endedTurns) {
+				const h = await failed(ended);
+				await h.push(first.delta('late'));
+				assert.deepEqual(shown(h.chat), h.messages, JSON.stringify(ended));
+				assert.equal(h.chat.isLoading(), false);
+				h.chat.destroy();
+			}
+		});
+
+		test('text of a turn that arrives after its error chunk, during the next turn, changes no message', async () => {
+			for (const ended of endedTurns) {
+				const h = await failed(ended);
+				void h.chat.sendMessage('Q2');
+				await h.reachBackend();
+				await h.push(first.delta('late '));
+				await h.accept(ended.returnsId ? { dispatchId: 'second' } : undefined);
+				await h.push(first.delta('late '), second.delta('new '), first.delta('late '), second.delta('answer'));
+				const messages = [...h.messages, 'user: Q2', 'assistant: new answer'];
+				assert.deepEqual(shown(h.chat), messages, JSON.stringify(ended));
+				await h.push(second.done(), first.delta('late '));
+				assert.deepEqual(shown(h.chat), messages, JSON.stringify(ended));
+				h.chat.destroy();
+			}
+		});
+
 		const leave = [
 			['destroy()', (chat: Chat) => chat.destroy()],
 			['loadConversation()', (chat: Chat) => void chat.loadConversation('B')],

@@ -186,6 +186,21 @@ A call to `complete()` adds one server-side subscription and the reads of the re
 - `complete()` has no internal timeout, because a turn can run for up to the 8h AgentCore session. Adding one would reject long turns that resolve today, so the JSDoc and README tell callers to bound it themselves.
 - A failed subscription doesn't reject `complete()`: the record still delivers the outcome. Only a turn that records nothing and whose live chunk the subscription misses is never seen, as before.
 
+## Publishing text deltas in token mode
+
+A Realtime publish on AWS is at least two round trips: the query for the channel's subscribers and a post to each connection. The model can produce deltas faster than that. When `runAgent` awaited one publish per delta, the text fell further behind the model through the answer, and tool calls and `done` waited for the backlog.
+
+`TextDeltaPublisher` (`text-delta-publisher.ts`) publishes text in the background of the model stream, one publish at a time. A delta that finds no publish under way goes out at once, so time to first text is the same. The deltas that arrive during a publish are joined into the next one, so the text on screen is at most about two publishes behind the model.
+
+- **Order.** `runAgent` waits for the text (`flush()`) on every other event of the model stream, before and after a tool call, and on the result. All text is therefore out before a tool call is announced or run, before an interrupt, and before `done` or the error of a cap. After a model error it flushes before the error leaves `runAgent`. Nothing therefore follows the terminal chunk, except after a cancelled turn that gave up on a publish (see Cancellation).
+- **Subscriber checks.** Every batch is an ordinary `rt.publish()`, which looks up the subscribers and checks token expiry and revocation each time. A batch is taken from the queue when its publish starts, so it never carries text newer than its check. The lookup is not reused between publishes: that would delay a revocation.
+- **Failure.** A failed publish fails the turn, as before. The error is kept until the next delta or flush, which throws it: the model stream is closed, the queued text is dropped, and no tool runs. If the model fails before that, the turn reports the model's error and logs the publish error. (A failed delivery to one connection doesn't fail a publish; Realtime logs it.)
+- **Back-pressure.** At most 2,048 UTF-16 code units of text (about 500 tokens) wait for a publish. When the next delta doesn't fit, `runAgent` stops reading the model until the queue goes out, so a publish that stalls doesn't leave the model generating tokens nobody receives. The bound is several times what queues up at 300 ms per AWS call, so normal latency doesn't reach it.
+- **Size.** The same bound limits a joined chunk to about 12 KiB of JSON, whatever the text, so joining never exceeds Realtime's 128 KiB message limit. A delta is never split; one longer than the bound goes out alone.
+- **Cancellation.** If the Strands agent is cancelled while text waits, the turn gives the publish 3 more seconds, then fails and drops the queued text. Text that a slow publish still delivers in that time precedes the terminal chunk. A publish can't be aborted, so the text of the one under way can still arrive after the terminal chunk; nothing queued behind it does. `createChat` and `useChat` don't show it: the turn has ended, and its `dispatchId` keeps the text out of the next one (see [Turn identity](#turn-identity)).
+
+`'block'` mode doesn't use it.
+
 ## Runaway-protection caps
 
 `AgentConfig.maxLlmCalls` / `maxToolIterations` (default 20, `false` disables) bound runaway cost. They're enforced in `runAgent` by counting Strands' `BeforeModelCallEvent` / `BeforeToolCallEvent` hooks and calling `agent.cancel()` once a cap is exceeded; cancellation ends the stream normally (`stopReason: 'cancelled'`), which `runAgent` surfaces as an `error` chunk and then skips the final persist + `done`.

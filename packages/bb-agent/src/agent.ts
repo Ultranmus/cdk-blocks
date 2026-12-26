@@ -17,6 +17,7 @@ import { type messageSchema, type conversationSchema, agentStreamChunkSchema, co
 import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
+import { TextDeltaPublisher } from './text-delta-publisher.js';
 import type { TurnTag } from './turn-identity.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { BB_NAME, BB_VERSION } from './version.js';
@@ -596,6 +597,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// toolUseIds of calls a hook cancelled before they ran (see the BeforeToolCallEvent branch).
 		const cancelledToolUseIds = new Set<string>();
 		const isBlockMode = this.config.streamingMode !== 'token';
+		const textDeltas = new TextDeltaPublisher(
+			(text) => this.publishChunk(channelId, tag, { type: 'text-delta', text }),
+			() => strandsAgent.cancelSignal,
+		);
 
 		// Determine input: resume with responses or initial message
 		const input = interruptResponses
@@ -608,15 +613,21 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const invocationState = { [TOOL_CONTEXT_KEY]: context ?? {} };
 		try {
 			for await (const event of strandsAgent.stream(input, { invocationState })) {
+				const delta = event instanceof ModelStreamUpdateEvent && event.event.type === 'modelContentBlockDeltaEvent' ? event.event.delta : undefined;
+				if (delta?.type === 'textDelta') {
+					fullText += delta.text;
+					if (isBlockMode) blockBuffer += delta.text;
+					else await textDeltas.push(delta.text);
+					continue;
+				}
+				// Nothing may overtake the text before it: no other chunk, and no tool call. Other events don't
+				// wait: Strands yields some between a model error and throwing it, and a failed publish would
+				// then replace that error.
+				if (event instanceof ModelStreamUpdateEvent || event instanceof BeforeToolCallEvent || event instanceof AfterToolCallEvent || event instanceof AgentResultEvent) {
+					await textDeltas.flush();
+				}
 				if (event instanceof ModelStreamUpdateEvent) {
-					if (event.event.type === 'modelContentBlockDeltaEvent' && event.event.delta.type === 'textDelta') {
-						fullText += event.event.delta.text;
-						if (isBlockMode) {
-							blockBuffer += event.event.delta.text;
-						} else {
-							await this.publishChunk(channelId, tag, { type: 'text-delta', text: event.event.delta.text });
-						}
-					} else if (isBlockMode && event.event.type === 'modelContentBlockStopEvent' && blockBuffer) {
+					if (isBlockMode && event.event.type === 'modelContentBlockStopEvent' && blockBuffer) {
 						await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
 						blockBuffer = '';
 					}
@@ -671,6 +682,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				}
 			}
 		} catch (err) {
+			// `err` ended the turn and is the one to report. It is the publish error itself when that did.
+			await textDeltas.flush().catch((publishErr: unknown) => {
+				if (publishErr === err) return;
+				this.log.error('Failed to publish text', { error: publishErr instanceof Error ? publishErr.message : String(publishErr), ...errorCauseShape(publishErr) });
+			});
 			// Flush partial block buffer so client gets whatever text was generated before the error
 			if (blockBuffer) {
 				await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
