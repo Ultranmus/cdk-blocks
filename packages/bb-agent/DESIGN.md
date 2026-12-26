@@ -134,6 +134,13 @@ The conversation record in the `convos` table is keyed by `{ userId, conversatio
 
 **`sessionScope: 'user'` (the default) keys an `inferenceOnly` session by its owner.** There is no conversation record to check ownership against, so the owner goes into the key instead: the Strands session id is `u-` + the SHA-256 hex of `JSON.stringify([userId, conversationId])` (`sessionIdFor` in `agent.ts`). A caller who passes another user's `conversationId` selects a different, empty session. The hash keeps the key a fixed-length, path-safe S3 prefix whatever the ids contain, and the JSON array keeps `('a:b', 'c')` and `('a', 'b:c')` apart. Realtime channels take the same `u/<userId>/<channelId>` form as with persistence, and on AWS the AgentCore `runtimeSessionId` is derived from the scoped key, so two users on one `conversationId` don't share a runtime session either. `stream()`/`resume()`/`getChannel()` require a `userId` (the `'anonymous'` default would put every caller in one scope), and so does `invokeTurn` on the runtime: the AgentCore entry passes a missing `userId` through, and the turn is refused and logged rather than run as `'anonymous'`. A missing `userId` throws `InvalidUsage` with a message that names the `'shared'` opt-out, since that is what an existing `inferenceOnly` agent hits first after upgrading. Switching scopes changes which stored session an existing `conversationId` resolves to, so sessions stored under the other key are not resumed.
 
+## Reading the message history
+
+A DynamoDB Query without a `Limit` reads up to 1 MB, however few rows its caller uses, so both reads that need only the newest messages say how many:
+
+- `getConversation(id, { userId, limit })` passes `limit` to the query. Without `limit` it reads the whole conversation.
+- `getPendingInterrupts()` reads newest first until an `assistant` row (nothing is pending) or an `interrupt` row (what its `approval` rows did not answer is pending). That is usually one of the last few rows, but a turn that is still running can have any number of tool rows after it. So the search reads 20 rows, then 100, then the rest without a limit: at most two requests more than a read of the whole conversation, and never a row twice.
+
 ## Session Persistence
 
 Two storage backends, same FileBucket BB:
