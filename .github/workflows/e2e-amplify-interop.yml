@@ -3,11 +3,12 @@ name: E2E Amplify Interop
 # Runs the Amplify interop tests. CDK Blocks must stay compatible with the
 # Amplify Gen2 integration path.
 #
-# Both suites deploy to AWS, so they follow the AWS E2E jobs (see pr-e2e.yml):
-# they run in the merge queue, on the merge result, once the
-# AWS_E2E_IN_MERGE_QUEUE repository variable is true, and on the PR without it.
-# A failure keeps a PR out of main only while E2E Amplify Interop (Required) is
-# a required check of the main ruleset.
+# The suites run on the PR, or in the merge queue on the merge result once the
+# AMPLIFY_INTEROP_IN_MERGE_QUEUE repository variable is true. Set it only while
+# E2E Amplify Interop (Required) is a required check of the main ruleset: the
+# queue doesn't wait for a check that isn't, so a failure there would not keep
+# a PR out of main. The variable is separate from AWS_E2E_IN_MERGE_QUEUE, whose
+# checks are already required (see pr-e2e.yml).
 #
 # Jobs check out the merge commit of the PR or the merge group
 # (actions/checkout's default), the commit GitHub reads this file from, so a
@@ -48,11 +49,12 @@ jobs:
       - id: check
         env:
           EVENT: ${{ github.event_name }}
-          IN_QUEUE: ${{ vars.AWS_E2E_IN_MERGE_QUEUE }}
+          IN_QUEUE: ${{ vars.AMPLIFY_INTEROP_IN_MERGE_QUEUE }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          if [ "$EVENT" = pull_request ] && [ "$IN_QUEUE" = true ]; then
-            echo "::notice::The Amplify interop tests run in the merge queue, on the merge result."
+          if [ "$IN_QUEUE" = true ]; then runs_on=merge_group; else runs_on=pull_request; fi
+          if [ "$EVENT" != "$runs_on" ]; then
+            echo "::notice::The Amplify interop tests run on $runs_on events, not on this one."
             echo "source-changed=false" >> "$GITHUB_OUTPUT"
           elif git diff --name-only "${MERGE_GROUP_BASE:-origin/main}...HEAD" | grep -qE '^(packages|test-apps|scripts)/|^\.github/workflows/e2e-amplify-interop\.yml$'; then
             echo "source-changed=true" >> "$GITHUB_OUTPUT"
