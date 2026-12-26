@@ -1667,9 +1667,10 @@ export class CdnConstruct extends Construct {
     // ---- Web Function invoke grant ----
     // The endpoint is IamAuth: only principals its resource policy allows can
     // invoke it. Grant exactly this distribution (aws:SourceArn), which signs
-    // origin requests with the function's OAC.
+    // origin requests with the function's OAC. The cutover waits for the grant:
+    // before it, the endpoint answers the router's requests with 403.
     if (ssrWebFunction) {
-      ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId);
+      kvKeys.resource.node.addDependency(ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId));
     }
 
     // ---- Distribution URL ----
