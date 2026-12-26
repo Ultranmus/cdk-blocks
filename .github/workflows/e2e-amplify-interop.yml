@@ -56,7 +56,12 @@ jobs:
           if [ "$EVENT" != "$runs_on" ]; then
             echo "::notice::The Amplify interop tests run on $runs_on events, not on this one."
             echo "source-changed=false" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "${MERGE_GROUP_BASE:-origin/main}...HEAD" | grep -qE '^(packages|test-apps|scripts)/|^\.github/workflows/e2e-amplify-interop\.yml$'; then
+            exit 0
+          fi
+          # On its own line, so that a diff that fails (an unknown base) fails the
+          # job. In a pipe to grep it would read as "no source change".
+          changed="$(git diff --name-only "${MERGE_GROUP_BASE:-origin/main}...HEAD")"
+          if grep -qE '^(packages|test-apps|scripts)/|^\.github/workflows/e2e-amplify-interop\.yml$' <<<"$changed"; then
             echo "source-changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "source-changed=false" >> "$GITHUB_OUTPUT"
