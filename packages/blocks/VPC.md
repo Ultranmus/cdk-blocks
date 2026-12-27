@@ -154,7 +154,8 @@ deploy, or after such a failure. Stacks you can delete, such as a sandbox, don't
 need them if you destroy and deploy them again.
 
 **1. List the endpoints of each deployed stack.** Replace `my-app-prod` with the
-name of the stack:
+name of the stack in CloudFormation. Run it once for each account and Region that
+has the stack (`--profile`, `--region`):
 
 ```bash
 aws ec2 describe-vpc-endpoints \
@@ -174,9 +175,15 @@ Leave out endpoints your app creates itself.
 **2. Give each endpoint its deployed id.** Add this to `index.cdk.ts`, with one
 entry per line of the output. The key is `VpcGw` for a gateway endpoint or `VpcIf`
 for an interface endpoint, plus the part of the service name after the region,
-letters and digits only (`rds-data` becomes `VpcIfrdsdata`). List each deployed
-stack under its own name, because their ids differ. A stack that isn't listed,
-such as a new one, uses the short ids.
+letters and digits only (`rds-data` becomes `VpcIfrdsdata`).
+
+List each deployed stack under the CloudFormation name you used in step 1, because
+their ids differ. In a `cdk.Stage`, that name is `<stage id>-<stack id>`: stack
+`my-app` in stage `prod` is `prod-my-app`. In a `Pipeline`, the stage id is
+`<pipeline id>-<branch>-Stage-<stage name>`, so the name is for example
+`Pipeline-main-Stage-prod-my-app`. A stack that isn't listed, such as a new one,
+uses the short ids. A deployed stack that is missing or misspelled does too,
+**without any message**, and its deploy then fails with the errors above.
 
 With a VPC you pass:
 
@@ -199,10 +206,10 @@ const deployedEndpointIds: Record<string, Record<string, string>> = {
     VpcIflogs: 'VpcIfTokenTOKEN218TokenTOKEN217logsTokenTOKEN2190B863EBC',
   },
 };
-for (const [id, logicalId] of Object.entries(deployedEndpointIds[stackName] ?? {})) {
+for (const [id, logicalId] of Object.entries(deployedEndpointIds[blocksStack.stackName] ?? {})) {
   const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
   if (endpoint) endpoint.overrideLogicalId(logicalId);
-  else console.warn(`${stackName} has no endpoint ${id}: check the key, or remove the entry`);
+  else console.warn(`${blocksStack.stackName} has no endpoint ${id}: check the key, or remove the entry`);
 }
 ```
 
@@ -224,14 +231,33 @@ const deployedEndpointIds: Record<string, Record<string, string>> = {
     VpcGwdynamodb: 'VpcGwcomamazonawsTokenAWSRegion13dynamodb0FE8F19C',
   },
 };
-for (const [id, logicalId] of Object.entries(deployedEndpointIds[stackName] ?? {})) {
+for (const [id, logicalId] of Object.entries(deployedEndpointIds[blocksStack.stackName] ?? {})) {
   const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
   if (endpoint) endpoint.overrideLogicalId(logicalId);
-  else console.warn(`${stackName} has no endpoint ${id}: check the key, or remove the entry`);
+  else console.warn(`${blocksStack.stackName} has no endpoint ${id}: check the key, or remove the entry`);
 }
 ```
 
-With `BlocksBackend`, call `tryFindChild` on the backend instead of the stack.
+With `BlocksBackend`, call `tryFindChild` on the backend instead of the stack, and
+use `cdk.Stack.of(backend).stackName` as the name.
+
+If stacks with the same name are deployed to several accounts or Regions, their
+ids differ too. Add the account and Region to the keys, such as
+`'111122223333/us-east-1/my-app-prod'`, and let the `for` loop read `endpointIds`:
+
+```typescript
+const { account, region, stackName: deployedName } = blocksStack;
+const endpointIds = deployedEndpointIds[`${account}/${region}/${deployedName}`] ?? {};
+```
+
+This needs an `env` with both values on the stack. Without one, `account` and
+`region` are tokens and no key matches. If you deploy the stack directly with the
+CDK CLI, use `process.env.CDK_DEFAULT_ACCOUNT` and `process.env.CDK_DEFAULT_REGION`
+in the key instead: they are the account and Region of your credentials.
+
+Don't use those two variables in a `Pipeline`: they can name another environment.
+Set `env` on the stage, and with a `stageFactory` also pass `stageConfig.env` to the
+stack (see the [pipeline README](../pipeline/README.md#usage)).
 
 **3. Deploy.** The endpoints are not replaced.
 

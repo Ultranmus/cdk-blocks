@@ -7,7 +7,7 @@ The logical ids of the VPC endpoints that CDK Blocks provisions are now fixed (`
 
 **Action required for a deployed stack that has these endpoints.** Its endpoints have the old ids. Until the app keeps those ids, every deploy with this version fails and rolls back with `route table ... already has a route with destination-prefix-list-id ...` or `private-dns-enabled cannot be set because there is already a conflicting DNS domain ...`. Before you deploy:
 
-1. List the deployed ids. Replace `my-app-prod` with the name of the stack:
+1. List the deployed ids, once for each account and Region that has the stack. Replace `my-app-prod` with the name of the stack in CloudFormation:
 
    ```bash
    aws ec2 describe-vpc-endpoints \
@@ -16,7 +16,7 @@ The logical ids of the VPC endpoints that CDK Blocks provisions are now fixed (`
      --output text
    ```
 
-2. After `BlocksStack.create()` in `index.cdk.ts`, give each endpoint its deployed id, with one set of entries per deployed stack. The key is `VpcGw` (gateway) or `VpcIf` (interface) plus the service name after the region, letters and digits only:
+2. After `BlocksStack.create()` in `index.cdk.ts`, give each endpoint its deployed id, with one set of entries per deployed stack, under its name in CloudFormation. In a `cdk.Stage` that name is `<stage id>-<stack id>`, and in a `Pipeline` it is `<pipeline id>-<branch>-Stage-<stage name>-<stack id>`. A missing or misspelled stack name gives no message, and the deploy fails. The key of an entry is `VpcGw` (gateway) or `VpcIf` (interface) plus the service name after the region, letters and digits only:
 
    ```typescript
    import * as cdk from 'aws-cdk-lib';
@@ -27,15 +27,15 @@ The logical ids of the VPC endpoints that CDK Blocks provisions are now fixed (`
        VpcIflogs: 'VpcIfTokenTOKEN223TokenTOKEN222logsTokenTOKEN224B141DAAD',
      },
    };
-   for (const [id, logicalId] of Object.entries(deployedEndpointIds[stackName] ?? {})) {
+   for (const [id, logicalId] of Object.entries(deployedEndpointIds[blocksStack.stackName] ?? {})) {
      const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
      if (endpoint) endpoint.overrideLogicalId(logicalId);
-     else console.warn(`${stackName} has no endpoint ${id}: check the key, or remove the entry`);
+     else console.warn(`${blocksStack.stackName} has no endpoint ${id}: check the key, or remove the entry`);
    }
    ```
 
 3. Deploy. The endpoints are not replaced. If synth prints `has no endpoint`, the entry was not applied: correct its key, or remove it if CDK Blocks no longer creates that endpoint. Keep the other entries for as long as the stack exists.
 
-New stacks need nothing. `VPC.md` has the full steps under "Keep the Endpoint IDs of a Deployed Stack".
+New stacks need nothing. `VPC.md` has the full steps, also for `BlocksBackend` and for the same stack name in several accounts or Regions, under "Keep the Endpoint IDs of a Deployed Stack".
 
 `stableEndpointIds` in the VPC options (`defaults.vpc`) has no effect and is deprecated. A stack deployed with `true` keeps its ids.
