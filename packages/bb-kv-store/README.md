@@ -649,4 +649,6 @@ The mock applies the schema, the conditions, expiry, the 400 KB limit (measured 
 
 The mock converts a data file of an earlier release when it first loads the file, and keeps a copy of the `store.json` from before the conversion as `store.json.bak`. It renames a file that it cannot read to a `.bak` file and logs a warning. It does not write over that file.
 
+Each write is in the file before the call returns, and changes only the items that it touches. After each write the file is one JSON document. It can have long runs of spaces between items, and an item that you update moves to the end. If the process stops in the middle of a write, the next start reads every complete item, keeps a copy of the file as `store.json.bak`, and logs a warning.
+
 The mock keeps the store in the memory of the dev server, and reads `store.json` only when it constructs the store. Two processes on the same `.cdk-blocks/local/data` folder (two dev servers, or a script beside the dev server) do not see the writes of the other process, and can write over them.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { after, before, describe, it } from 'node:test';
 import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
 import { z } from 'zod';
 
-import { listLocalStores } from './bb-data.js';
+import { listLocalStores, readLocalData } from './bb-data.js';
 import {
 	describeKvStoreKeys,
 	indexOfKvItem,
@@ -20,7 +21,7 @@ import {
 	replaceKvItem,
 	reservedFieldOf,
 } from './kv-store-file.js';
-import { type LocalWriteContext, putLocalRecord } from './local-writes.js';
+import { deleteLocalRecord, type LocalWriteContext, putLocalRecord } from './local-writes.js';
 
 const STRING_KEYS = { stringKeyed: true, keyFields: ['key'] };
 const DECLARED_KEYS = { stringKeyed: false, keyFields: ['userId', 'createdAt'] };
@@ -53,6 +54,22 @@ describe('a data file shared with the KVStore block', () => {
 		const parsed: unknown = JSON.parse(text);
 		if (!isKvStoreFile(parsed)) assert.fail(`${stores[0].file} is not a KVStore data file: ${text}`);
 		return parsed.items;
+	}
+
+	function writeContext(blockFullId: string): LocalWriteContext {
+		return {
+			projectRoot,
+			blockFullId,
+			keySchema: TODO_KEY,
+			detectDevServer: async () => ({
+				serverUp: false,
+				serverUrl: 'http://localhost:3000',
+				port: 3000,
+				portSource: 'default',
+				namespaces: [],
+				bbDataPresent: true,
+			}),
+		};
 	}
 
 	it('reads what a store with a string key wrote', async () => {
@@ -103,25 +120,19 @@ describe('a data file shared with the KVStore block', () => {
 		}
 	});
 
+	async function titlesOf(store: ReturnType<typeof todoStore>): Promise<string[]> {
+		const titles = [];
+		for await (const { value } of store.scan()) titles.push(value.title);
+		return titles;
+	}
+
 	it('writes an edit that the store reads, with the key and the expiry it had', async () => {
 		const key = { userId: 'u1', createdAt: 9 };
 		const untouched = { userId: 'u2', createdAt: 12 };
 		const store = todoStore('edited');
 		await store.put(key, { title: 'first' }, { expiresAt: EXPIRES_AT });
 		await store.put(untouched, { title: 'second' });
-		const context: LocalWriteContext = {
-			projectRoot,
-			blockFullId: store.fullId,
-			keySchema: TODO_KEY,
-			detectDevServer: async () => ({
-				serverUp: false,
-				serverUrl: 'http://localhost:3000',
-				port: 3000,
-				portSource: 'default',
-				namespaces: [],
-				bbDataPresent: true,
-			}),
-		};
+		const context = writeContext(store.fullId);
 
 		const edit = await putLocalRecord(context, { userId: 'u1', createdAt: '9', title: 'edited' }, 'edit');
 		assert.strictEqual(edit.ok, true, edit.message);
@@ -134,6 +145,84 @@ describe('a data file shared with the KVStore block', () => {
 			{ key: untouched, value: { ...untouched, title: 'second' } },
 		]);
 		assert.deepStrictEqual(await reopened.get(key), { ...key, title: 'edited' });
+	});
+
+	it('replaces an edit of a file that a running store wrote, whole, on the next write of that store', async () => {
+		const store = todoStore('running');
+		for (let i = 0; i < 10; i++) await store.put({ userId: 'u1', createdAt: i }, { title: `t${i}` });
+		const edit = await putLocalRecord(
+			writeContext(store.fullId),
+			{ userId: 'u1', createdAt: '3', title: 'an edit that is longer than the title it replaces' },
+			'edit',
+		);
+		assert.strictEqual(edit.ok, true, edit.message);
+
+		await store.put({ userId: 'u1', createdAt: 5 }, { title: 'from the app' });
+		const expected = ['t0', 't1', 't2', 't3', 't4', 'from the app', 't6', 't7', 't8', 't9'];
+		assert.deepStrictEqual(await titlesOf(store), expected);
+		assert.deepStrictEqual(await titlesOf(todoStore('running')), expected);
+		assert.strictEqual(itemsOnDisk(store.fullId).length, 10);
+	});
+
+	describe('after the app was killed between the new entry of a key and the removal of the old one', () => {
+		/** Ten items of `u1`, the number keys 0 to 9, and an update of item 3 that SIGKILL cut off. */
+		function killedTodoStore(id: string): string {
+			const code = `
+				import fs from 'node:fs';
+				import { syncBuiltinESMExports } from 'node:module';
+				import { z } from ${JSON.stringify(import.meta.resolve('zod'))};
+				import { KVStore } from ${JSON.stringify(import.meta.resolve('@aws-cdk-blocks/bb-kv-store'))};
+				const schema = z.object({ userId: z.string(), createdAt: z.number(), title: z.string() });
+				const store = new KVStore({ id: 'app' }, ${JSON.stringify(id)}, { schema, key: ${JSON.stringify(TODO_KEY)} });
+				await store.putBatch(
+					Array.from({ length: 10 }, (_, i) => ({ key: { userId: 'u1', createdAt: i }, value: { title: 't' + i } })),
+				);
+				const write = fs.writeSync;
+				fs.writeSync = (...args) => {
+					write(...args);
+					process.kill(process.pid, 'SIGKILL');
+				};
+				syncBuiltinESMExports();
+				await store.put({ userId: 'u1', createdAt: 3 }, { title: 'new' });`;
+			const child = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: projectRoot });
+			assert.strictEqual(child.signal, 'SIGKILL', child.stderr.toString());
+			const text = readFileSync(listLocalStores(projectRoot, `app-${id}`)[0].file, 'utf-8');
+			assert.strictEqual(text.match(/"createdAt": 3\b/g)?.length, 2, 'both entries are in the file');
+			return `app-${id}`;
+		}
+		const key = { userId: 'u1', createdAt: '3' };
+
+		for (const [name, keySchema] of [
+			['with the key schema', TODO_KEY],
+			['with no key schema', undefined],
+		] as const) {
+			it(`${name}: does not list both, and lists the new one when the app has loaded the store`, () => {
+				const id = `killed-list-${keySchema ? 'schema' : 'none'}`;
+				const options = { projectRoot, blockFullId: killedTodoStore(id), keySchema };
+				const page = readLocalData(options);
+				assert.strictEqual(page.errorCode, 'UNPARSEABLE');
+				assert.deepStrictEqual(page.records, []);
+				todoStore(id);
+				const loaded = readLocalData(options);
+				assert.strictEqual(loaded.totalRecords, 10);
+				const titles = loaded.records.map((record) => JSON.stringify(record.value));
+				assert.strictEqual(titles.filter((title) => title.includes('"new"')).length, 1);
+				assert.strictEqual(titles.filter((title) => title.includes('"t3"')).length, 0);
+			});
+		}
+
+		it('refuses an edit and a delete, and does both when the app has loaded the store', async () => {
+			const context = writeContext(killedTodoStore('killed-write'));
+			const record = { ...key, title: 'edited' };
+			assert.strictEqual((await putLocalRecord(context, record, 'edit')).refusalCode, 'UNSUPPORTED_STORE');
+			assert.strictEqual((await deleteLocalRecord(context, key)).refusalCode, 'UNSUPPORTED_STORE');
+			assert.strictEqual((await titlesOf(todoStore('killed-write')))[3], 'new');
+			assert.strictEqual((await putLocalRecord(context, record, 'edit')).ok, true);
+			assert.strictEqual((await titlesOf(todoStore('killed-write')))[3], 'edited');
+			assert.strictEqual((await deleteLocalRecord(context, key)).ok, true);
+			const expected = ['t0', 't1', 't2', 't4', 't5', 't6', 't7', 't8', 't9'];
+			assert.deepStrictEqual(await titlesOf(todoStore('killed-write')), expected);
+		});
 	});
 });
 

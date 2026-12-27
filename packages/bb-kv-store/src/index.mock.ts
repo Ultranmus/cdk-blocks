@@ -38,7 +38,7 @@ import {
 	valueCheckHolds,
 } from './item.js';
 import { dynamoItemSize } from './item-size.js';
-import { loadMockFile, saveMockFile } from './mock-file.js';
+import { loadMockFile, MockFile } from './mock-file.js';
 import { nowEpochSeconds } from './ttl.js';
 import type {
 	ConditionalDeleteOptions,
@@ -142,7 +142,7 @@ export class KVStore<
 	// biome-ignore lint/complexity/noBannedTypes: `{}` is the empty index map; `keyof {}` is `never`, so a store without indexes accepts no index name
 	I extends Record<string, IndexConfig<In, Out>> = {},
 > extends Scope {
-	private dataDir: string;
+	private file: MockFile;
 	private data: Map<string, Item>;
 	private model: KeyModel;
 	private reader: Reader<Out, Entry<Out, K>>;
@@ -157,15 +157,16 @@ export class KVStore<
 		// raw-fallback warning actually surfaces — it's the only log the block
 		// emits, so this doesn't add noise. Callers can pass their own logger.
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'warn' });
-		this.dataDir = getMockDataDir(this);
+		const dataDir = getMockDataDir(this);
 		this.model = resolveKeyModel(options, this.fullId);
 		this.reader = createReader(this.model, options?.readValidation ?? 'coerce', this.log, { store: this.fullId });
-		const loaded = loadMockFile(this.dataDir, this.model, this.log, { store: this.fullId });
-		this.data = new Map(loaded.items.map((item) => [serializeKey(this.model, item), item]));
+		const loaded = loadMockFile(dataDir, this.model, this.log, { store: this.fullId });
+		this.data = loaded.items;
+		this.file = new MockFile(dataDir);
 		// A load that converted a file of an earlier format, or that left entries
 		// out, writes the file in the current format now, so the next load reads
 		// it as it is.
-		if (loaded.rewrite) this.flushToDisk();
+		if (loaded.rewrite) this.file.writeAll(this.data);
 		registerSdkIdentifiers(this.fullId, { tableName: `mock-${this.fullId}`.substring(0, 255) });
 	}
 
@@ -273,7 +274,7 @@ export class KVStore<
 		}
 
 		this.data.set(keyStr, item);
-		this.flushToDisk();
+		this.flushToDisk([keyStr]);
 	}
 
 	/**
@@ -311,7 +312,7 @@ export class KVStore<
 			throw conditionalCheckFailed(condition.retriable);
 		}
 		this.data.delete(keyStr);
-		this.flushToDisk();
+		this.flushToDisk([keyStr]);
 	}
 
 	/**
@@ -380,7 +381,7 @@ export class KVStore<
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}
 		this.data.set(keyStr, item);
-		this.flushToDisk();
+		this.flushToDisk([keyStr]);
 		return value;
 	}
 
@@ -444,7 +445,7 @@ export class KVStore<
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}
 		this.data.set(keyStr, stored);
-		this.flushToDisk();
+		this.flushToDisk([keyStr]);
 		return structuredClone(stored[plan.field]) as ListOf<Out, F>;
 	}
 
@@ -611,7 +612,7 @@ export class KVStore<
 			BATCH_WRITE_MAX_REQUESTS,
 		);
 		for (const { keyStr, item } of prepared) this.data.set(keyStr, item);
-		this.flushToDisk();
+		this.flushToDisk(prepared.map(({ keyStr }) => keyStr));
 	}
 
 	/**
@@ -631,8 +632,9 @@ export class KVStore<
 		// Check every key first, so that one bad key does not leave the batch half applied.
 		const keyAttrs = keys.map((key) => normalizeKey(this.model, key));
 		assertNoDuplicateKeys(this.model, 'deleteBatch', keyAttrs, BATCH_WRITE_MAX_REQUESTS);
-		for (const attrs of keyAttrs) this.data.delete(serializeKey(this.model, attrs));
-		this.flushToDisk();
+		const deleted = keyAttrs.map((attrs) => serializeKey(this.model, attrs));
+		for (const keyStr of deleted) this.data.delete(keyStr);
+		this.flushToDisk(deleted);
 	}
 
 	/**
@@ -722,8 +724,9 @@ export class KVStore<
 		return this.sorted;
 	}
 
-	private flushToDisk(): void {
+	/** Write the items of `keys` to the data file, after a change of them in `data`. */
+	private flushToDisk(keys: string[]): void {
 		this.sorted = undefined;
-		saveMockFile(this.dataDir, this.data.values());
+		this.file.write(this.data, keys);
 	}
 }

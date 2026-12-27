@@ -136,11 +136,11 @@ function messageOf(error: unknown): string {
  * The dev-server refusal.
  *
  * This is GUIDANCE, not a failure: the user has done nothing wrong. The local
- * mock loads a store into memory once at dev-server start and flushes its whole
- * map back over the file on every write, so an edit made underneath a running
- * server diverges from what the server believes and is clobbered wholesale on
- * the mock's next flush. Refusing and naming the two ways forward is strictly
- * more useful than accepting a write that will silently disappear.
+ * mock loads a store into memory once at dev-server start, and its next write
+ * replaces a file that something else changed with its whole map, so an edit
+ * made underneath a running server diverges from what the server believes and
+ * is clobbered wholesale then. Refusing and naming the two ways forward is
+ * strictly more useful than accepting a write that will silently disappear.
  *
  * This probe is inherently TOCTOU: a dev server started between the probe and
  * the `renameSync` below still clobbers the edit. We accept that knowingly. The

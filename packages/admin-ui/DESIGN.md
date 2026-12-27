@@ -240,6 +240,9 @@ expiry that is not a field of the value is in `_bkv_ttl`, and reaches the browse
 `pair-key.ts` owns the pair key. A store directory that has both `store.json` and `data.json` is read
 from `store.json`, the order the `KVStore` mock uses. A local write goes to a `store.json` only for a
 store with declared key fields, and keeps the key attributes and the expiry of the item it replaces.
+The block never leaves two entries of one key in a file that is JSON, so the reader and the writer take
+`items` as it is. A file that is not JSON, after the app was killed in the middle of a write, is reported
+as such and not written until the app has loaded the store.
 
 **D15 — The unlock window is absolute, and says so.** The reference documents its unlock as "15 idle
 minutes" while measuring from a timestamp it never refreshes, so the two disagree and the intent is
@@ -279,8 +282,8 @@ Before this they were spread across three modules — the reader decoded, the wr
 validator had its own copy of the ordering. The round trip is now asserted in both directions.
 
 **D20 — Local writes are refused while the dev server runs, as guidance rather than failure.** The
-local mock loads a store into memory at startup and flushes its whole map on every write, so an
-out-of-band edit is clobbered on its next flush. The user has done nothing wrong, so the refusal names
+local mock loads a store into memory at startup, and its next write replaces a file that something else
+changed, so an out-of-band edit is clobbered then. The user has done nothing wrong, so the refusal names
 the fix. The probe is inherently TOCTOU — a dev server started between the probe and the write still
 clobbers — and we accept that rather than lock a file against a process that would not cooperate. A
 probe that *throws* is treated as "server down", on the reasoning that reporting "could not tell" as
