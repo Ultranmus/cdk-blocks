@@ -257,7 +257,8 @@ in the key instead: they are the account and Region of your credentials.
 
 Don't use those two variables in a `Pipeline`: they can name another environment.
 Set `env` on the stage, and with a `stageFactory` also pass `stageConfig.env` to the
-stack (see the [pipeline README](../pipeline/README.md#usage)).
+stack (see the
+[pipeline README](https://github.com/aws/cdk-blocks/blob/main/packages/pipeline/README.md#usage)).
 
 **3. Deploy.** The endpoints are not replaced.
 
